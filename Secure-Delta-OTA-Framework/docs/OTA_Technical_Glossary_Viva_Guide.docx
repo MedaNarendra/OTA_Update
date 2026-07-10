@@ -1,0 +1,646 @@
+ TECHNICAL GLOSSARY
+
+*OTA Update System - Viva Preparation Guide*
+
+1\. OTA (Over-The-Air) Fundamentals
+
+**OTA (Over-The-Air) Update**
+
+A method to wirelessly update firmware/software on embedded devices
+without physical access. Instead of connecting a cable to reprogram,
+updates are downloaded via WiFi/cellular and installed remotely.
+
+***Example:** Tesla cars receive OTA updates overnight that add new
+features or fix bugs without visiting a service center.*
+
+**🎯 Viva Answer:** OTA is essential for IoT devices deployed in remote
+locations where physical access is impractical. It reduces maintenance
+costs and enables rapid security patches.
+
+**Firmware**
+
+The permanent software programmed into a microcontroller\'s flash
+memory. Unlike PC software, firmware directly controls hardware and runs
+without an operating system (bare-metal) or with a minimal RTOS.
+
+***Example:** The code running on your STM32 that blinks an LED or reads
+a sensor is firmware. It\'s stored in flash and executes on power-up.*
+
+**🎯 Viva Answer:** Firmware is different from software because it\'s
+tightly coupled to specific hardware, has limited resources, and
+typically cannot be easily replaced by end users.
+
+**Embedded System**
+
+A computer system designed for a specific function within a larger
+system. It has dedicated hardware (MCU), limited resources, and runs
+specialized firmware rather than general-purpose software.
+
+***Example:** A washing machine controller, car ECU, or smartwatch are
+embedded systems - they do specific tasks, not general computing.*
+
+**🎯 Viva Answer:** Embedded systems differ from PCs in that they have
+real-time constraints, limited memory/processing, and must operate
+reliably for years without crashes.
+
+2\. Flash Memory Concepts
+
+**Flash Memory**
+
+Non-volatile memory that retains data without power. In STM32, it stores
+both firmware code and persistent data. Flash can be electrically erased
+and reprogrammed, but has limited write cycles (\~10,000-100,000).
+
+***Example:** When you flash your STM32 with new code, it\'s written to
+flash memory starting at 0x08000000.*
+
+**🎯 Viva Answer:** Flash is non-volatile (retains data without power),
+unlike RAM which loses data. Flash requires erasing before writing, and
+erasing happens in blocks/sectors, not individual bytes.
+
+**Dual-Bank Flash**
+
+Flash memory divided into two separate banks that can be
+programmed/erased independently. This allows one bank to run code while
+the other is being updated - critical for safe OTA updates.
+
+***Example:** STM32F407 has 1MB flash split into Bank A
+(0x08000000-0x0807FFFF) and Bank B (0x08080000-0x080FFFFF), each 512KB.*
+
+**🎯 Viva Answer:** Dual-bank is essential for OTA because we can write
+new firmware to the inactive bank while running from the active bank. If
+update fails, we still have working firmware in the other bank.
+
+**Flash Sector / Page**
+
+The minimum erasable unit in flash memory. You cannot erase individual
+bytes - you must erase an entire sector. STM32F407 has sectors ranging
+from 16KB to 128KB.
+
+***Example:** To change one byte in a 128KB sector, you must: read
+entire sector to RAM, modify the byte, erase sector, write back all
+128KB.*
+
+**🎯 Viva Answer:** Page-based delta patching works at the sector/page
+level because that\'s the minimum unit we can update. We only send
+sectors that changed.
+
+**Memory-Mapped Flash**
+
+Flash memory accessible directly via CPU address bus, allowing code to
+execute directly from flash (XIP - Execute In Place). No need to copy
+code to RAM first.
+
+***Example:** STM32 flash starts at 0x08000000. The CPU fetches
+instructions directly from this address range.*
+
+**🎯 Viva Answer:** Memory-mapped means the CPU can read flash like RAM
+using regular load instructions. This is why we can run code directly
+from flash without loading to RAM first.
+
+**Active Bank / Inactive Bank**
+
+In dual-bank OTA: Active bank contains currently running firmware.
+Inactive bank is used to receive and store the new firmware update.
+After successful update, they swap roles.
+
+***Example:** Currently running from Bank A (active). New firmware
+downloads to Bank B (inactive). After reboot, Bank B becomes active.*
+
+**🎯 Viva Answer:** This A/B partition scheme ensures we always have a
+fallback. Even if new firmware is corrupted, we can boot the old working
+firmware from the other bank.
+
+3\. Bootloader Concepts
+
+**Bootloader**
+
+A small program that runs first when the MCU powers on. It decides which
+firmware to execute, can update firmware, and handles recovery. Lives in
+protected flash that users cannot accidentally overwrite.
+
+***Example:** When STM32 resets, it starts at 0x08000000 where our
+bootloader lives. Bootloader checks flags, verifies firmware, then jumps
+to the application.*
+
+**🎯 Viva Answer:** Bootloader is separate from application firmware.
+It\'s the \'traffic controller\' that decides what code runs. In OTA
+systems, it handles the critical decision of which bank to boot.
+
+**Vector Table**
+
+A table of addresses at the start of firmware pointing to interrupt
+handlers. The first entry is the initial Stack Pointer, second is the
+Reset Handler (entry point). STM32 reads this on startup.
+
+***Example:** Vector table starts at 0x08000000 by default. Entry 0 =
+Stack Pointer (e.g., 0x20020000), Entry 1 = Reset_Handler address.*
+
+**🎯 Viva Answer:** Each firmware has its own vector table. When
+bootloader jumps to application, it must relocate VTOR (Vector Table
+Offset Register) to point to application\'s vector table, not
+bootloader\'s.
+
+**VTOR (Vector Table Offset Register)**
+
+A Cortex-M register that tells the CPU where to find the vector table.
+By default it\'s 0x08000000, but bootloader changes it to application\'s
+address before jumping.
+
+***Example:** Bootloader sets VTOR = 0x08004000 (application start)
+before jumping, so interrupts go to application handlers, not
+bootloader\'s.*
+
+**🎯 Viva Answer:** Without VTOR relocation, interrupts would still call
+bootloader\'s handlers even after jumping to application. This would
+crash the system.
+
+**Jump to Application**
+
+The process of bootloader transferring control to the main application.
+Involves: setting stack pointer to application\'s SP, relocating VTOR,
+then jumping to application\'s Reset_Handler.
+
+***Example:** Code: \_\_set_MSP(\*appAddress); SCB-\>VTOR = appAddress;
+((void(\*)(void))\*(appAddress+4))();*
+
+**🎯 Viva Answer:** We can\'t just \'goto\' application. We must
+properly set stack pointer, update VTOR, then call the Reset_Handler
+function pointer. Application thinks it\'s a fresh boot.
+
+**Boot Flags / Update Flags**
+
+Persistent flags stored in flash/EEPROM that tell bootloader what to do.
+Common flags: UPDATE_PENDING (new firmware ready), UPDATE_SUCCESS
+(verified and working), ROLLBACK (revert to old).
+
+***Example:** Application sets UPDATE_PENDING flag after downloading new
+firmware. Bootloader reads this flag and knows to verify and switch
+banks.*
+
+**🎯 Viva Answer:** Flags must survive power cycles, so stored in flash.
+We use a dedicated metadata sector. Flags are the \'communication
+channel\' between application and bootloader.
+
+**Rollback**
+
+Automatic reversion to previous working firmware when new firmware
+fails. Triggered by: SHA-256 mismatch, boot failure, watchdog timeout,
+or corrupted update.
+
+***Example:** New firmware has bug causing crash. Watchdog triggers
+reset. Bootloader sees boot failure count \> 3, marks new firmware bad,
+boots old firmware from other bank.*
+
+**🎯 Viva Answer:** Rollback prevents bricking. Even if we accept
+corrupted firmware, we can detect failure (watchdog, hash mismatch) and
+revert. This is why dual-bank architecture is essential.
+
+4\. Security and Cryptography
+
+**SHA-256 (Secure Hash Algorithm 256-bit)**
+
+A cryptographic hash function that produces a unique 256-bit (32-byte)
+fingerprint of any data. Even a 1-bit change in input produces a
+completely different hash. One-way function - cannot reverse hash to get
+original data.
+
+***Example:** SHA256(\'Hello\') =
+185f8db32271fe25f561a6fc938b2e264306ec304eda518007d1764826381969. Change
+\'Hello\' to \'Hellp\' and hash completely changes.*
+
+**🎯 Viva Answer:** We use SHA-256, not CRC, because SHA-256 is
+cryptographically secure. An attacker cannot craft malicious firmware
+with the same hash. CRC is only for error detection - attackers can
+easily create malware with matching CRC.
+
+**CRC (Cyclic Redundancy Check)**
+
+A simple checksum for detecting accidental transmission errors. Fast to
+compute but NOT secure - easy to create different data with same CRC.
+Good for detecting noise/corruption, useless against attackers.
+
+***Example:** CRC32 of \'Hello\' might be 0xF7D18982. But an attacker
+can find another message with same CRC in seconds.*
+
+**🎯 Viva Answer:** CRC is for error DETECTION (did bits flip during
+transmission?), not SECURITY. For OTA, we need SHA-256 because we must
+detect both accidental errors AND intentional tampering.
+
+**Hash Collision**
+
+When two different inputs produce the same hash output. For SHA-256,
+finding a collision requires \~2\^128 operations (computationally
+infeasible). For CRC32, collisions are trivial to find.
+
+***Example:** CRC collision: Easy to find two files with same CRC.
+SHA-256 collision: Would take billions of years with all computers on
+Earth.*
+
+**🎯 Viva Answer:** SHA-256\'s collision resistance is why it\'s used
+for security. No one can create malicious firmware that passes our hash
+check. CRC has no such guarantee.
+
+**Integrity Verification**
+
+Confirming that firmware hasn\'t been modified during transfer or
+storage. We compute hash of received firmware and compare with expected
+hash. Mismatch = corrupted/tampered, reject update.
+
+***Example:** Server sends firmware + SHA-256 hash. STM32 receives
+firmware, computes its own hash, compares. If different, firmware is
+rejected.*
+
+**🎯 Viva Answer:** Integrity verification catches both accidental
+corruption (bit flips, incomplete download) and malicious tampering
+(attacker modified firmware). SHA-256 handles both cases.
+
+**HTTPS (HTTP Secure)**
+
+HTTP protocol encrypted with TLS (Transport Layer Security). Provides:
+encryption (eavesdroppers can\'t read data), authentication (server
+proves identity via certificate), integrity (data not modified in
+transit).
+
+***Example:** ESP32 connects to https://server.com/firmware.bin. TLS
+encrypts the download, verifies server certificate, ensures firmware
+isn\'t modified during transfer.*
+
+**🎯 Viva Answer:** HTTPS protects data IN TRANSIT. SHA-256 protects
+data AT REST and verifies it wasn\'t modified AFTER download. Both are
+needed - HTTPS prevents eavesdropping, SHA-256 verifies final integrity.
+
+**TLS (Transport Layer Security)**
+
+Cryptographic protocol providing secure communication over networks.
+Uses asymmetric crypto for key exchange, symmetric crypto for data
+encryption. Successor to SSL.
+
+***Example:** ESP32 performs TLS handshake: verifies server certificate,
+exchanges keys, then all data is AES encrypted.*
+
+**🎯 Viva Answer:** TLS provides the \'S\' in HTTPS. It ensures nobody
+between ESP32 and server can read or modify the firmware during
+download. Certificate validation prevents man-in-the-middle attacks.
+
+**Digital Signature (ECDSA) - Future Enhancement**
+
+Cryptographic proof that firmware came from a trusted source. Server
+signs firmware hash with private key. Device verifies signature with
+public key. Proves authenticity, not just integrity.
+
+***Example:** Server creates ECDSA signature of firmware hash using
+private key. STM32 has corresponding public key, verifies signature
+before accepting firmware.*
+
+**🎯 Viva Answer:** SHA-256 only proves firmware wasn\'t modified.
+Digital signatures prove WHO created the firmware. Even if attacker
+creates valid firmware with valid hash, they can\'t sign it without our
+private key.
+
+5\. Delta Patching
+
+**Delta Patch / Differential Update**
+
+Instead of sending entire new firmware, only send the DIFFERENCES
+between old and new versions. Dramatically reduces download size when
+only small portions changed.
+
+***Example:** Full firmware = 200KB. But only 3 functions changed
+(10KB). Delta patch = 10KB + metadata. 95% bandwidth savings!*
+
+**🎯 Viva Answer:** Delta patching is crucial for IoT with limited
+bandwidth/data plans. Also reduces update time and flash wear.
+Trade-off: more complex to implement, requires old firmware on device.
+
+**Page-Based Delta Patching**
+
+Delta patching at flash page/sector granularity. Compare old and new
+firmware page-by-page. Only transmit pages that differ. Simpler than
+byte-level diff algorithms like bsdiff.
+
+***Example:** Old firmware: Pages 1-100. New firmware: Pages 1-100 but
+pages 15, 42, 78 changed. Delta patch contains only pages 15, 42, 78.*
+
+**🎯 Viva Answer:** Page-based is simpler to implement than byte-level
+diff. Matches flash erase boundaries. Slightly less efficient (whole
+page sent even if 1 byte changed) but much easier to reconstruct.
+
+**Patch Reconstruction**
+
+Process of rebuilding complete new firmware from old firmware + delta
+patch. For unchanged pages, copy from current flash. For changed pages,
+use data from patch.
+
+***Example:** Bank A has old firmware. Patch says pages 15, 42, 78
+changed. Copy pages 1-14 from Bank A to Bank B, write new page 15 from
+patch, copy pages 16-41, write new 42 from patch, etc.*
+
+**🎯 Viva Answer:** Reconstruction happens on STM32. It reads unchanged
+pages from active bank, writes them to inactive bank, and inserts new
+pages from patch. Result: complete new firmware in inactive bank.
+
+**Binary Comparison**
+
+Algorithm to identify differences between two binary files. For
+page-based: divide both files into pages, hash each page, compare
+hashes. Different hash = page changed.
+
+***Example:** Page 15 of old firmware: SHA256 = abc123. Page 15 of new
+firmware: SHA256 = def456. Different! Include page 15 in patch.*
+
+**🎯 Viva Answer:** We compare at page level, not byte level. This
+simplifies the algorithm and aligns with flash erase boundaries. Python
+script on server does this comparison.
+
+6\. Communication Protocols
+
+**UART (Universal Asynchronous Receiver-Transmitter)**
+
+Simple serial communication protocol. Two wires (TX, RX) plus ground.
+Asynchronous = no clock line, both sides agree on baud rate. Common for
+MCU-to-MCU and debug communication.
+
+***Example:** ESP32 TX → STM32 RX, ESP32 RX → STM32 TX, common GND. Both
+configured for 115200 baud, 8 data bits, no parity, 1 stop bit (8N1).*
+
+**🎯 Viva Answer:** UART is chosen because it\'s simple, widely
+supported, full-duplex (send and receive simultaneously), and doesn\'t
+require complex protocols. Perfect for ESP32-STM32 communication.
+
+**Baud Rate**
+
+Speed of serial communication in bits per second. Both sender and
+receiver must use the same rate. Common rates: 9600, 115200, 921600.
+Higher = faster but more prone to errors.
+
+***Example:** 115200 baud = 115200 bits/second. With 8N1 (10 bits per
+byte including start/stop), that\'s \~11520 bytes/second.*
+
+**🎯 Viva Answer:** We use 115200 as it\'s fast enough for OTA (200KB
+firmware takes \~17 seconds) but reliable. Higher rates like 921600 need
+better signal quality and shorter wires.
+
+**Chunked Transfer**
+
+Sending large data in smaller pieces rather than all at once. Each chunk
+can be acknowledged, allows flow control, recovers from errors without
+resending everything.
+
+***Example:** 200KB firmware sent in 1KB chunks. After each chunk, STM32
+sends ACK. If chunk corrupted, STM32 sends NACK, ESP32 resends that
+chunk only.*
+
+**🎯 Viva Answer:** Chunking enables: progress tracking, error recovery
+per-chunk, flow control (STM32 can pause if flash write is slow). We use
+chunks matching flash page size for efficient writing.
+
+**Flow Control**
+
+Mechanism to prevent sender from overwhelming receiver. Hardware flow
+control uses RTS/CTS lines. Software flow control uses XON/XOFF
+characters or ACK/NACK responses.
+
+***Example:** STM32 is writing to flash (slow). Sends XOFF to ESP32.
+ESP32 pauses. STM32 finishes, sends XON. ESP32 resumes sending.*
+
+**🎯 Viva Answer:** Without flow control, ESP32 might send data faster
+than STM32 can process/write, causing buffer overflow and data loss. Our
+ACK-per-chunk approach provides implicit flow control.
+
+**WiFi (802.11)**
+
+Wireless networking standard. ESP32 supports 802.11 b/g/n on 2.4GHz
+band. Provides TCP/IP connectivity for HTTP/HTTPS communication with
+servers.
+
+***Example:** ESP32 connects to local WiFi router, gets IP address via
+DHCP, can then make HTTPS requests to firmware server.*
+
+**🎯 Viva Answer:** WiFi enables the \'over-the-air\' aspect of OTA.
+Without WiFi, we\'d need physical connection. ESP32 handles all WiFi
+complexity - STM32 just receives data via UART.
+
+7\. STM32-Specific Terms
+
+**STM32F407VGT6**
+
+ARM Cortex-M4 microcontroller by STMicroelectronics. 168MHz, 1MB flash
+(dual-bank), 192KB RAM, FPU. The \'VG\' indicates 1MB flash, \'T6\' is
+LQFP100 package.
+
+***Example:** STM32F407 Discovery board has this MCU. It\'s powerful
+enough for complex applications while still being \'embedded\' class.*
+
+**🎯 Viva Answer:** We chose STM32F407 because it has dual-bank flash
+(essential for safe OTA), sufficient RAM for hash computation, and is
+commonly used in CDAC curriculum.
+
+**HAL (Hardware Abstraction Layer)**
+
+ST\'s official library providing APIs to access STM32 peripherals.
+Abstracts register-level details. Functions like HAL_UART_Transmit(),
+HAL_FLASH_Program() simplify development.
+
+***Example:** Instead of writing to USART registers directly, call
+HAL_UART_Transmit(&huart2, data, len, timeout). HAL handles all the
+register manipulation.*
+
+**🎯 Viva Answer:** HAL provides portability across STM32 families and
+reduces errors. Trade-off: slightly larger code size and less control
+than direct register access. For this project, HAL is appropriate.
+
+**STM32CubeIDE**
+
+ST\'s official IDE based on Eclipse. Includes compiler, debugger, HAL
+libraries, and code generator (CubeMX). Used to develop and flash STM32
+firmware.
+
+***Example:** Create project in CubeIDE, configure pins/peripherals in
+CubeMX graphical tool, write C code, compile, flash via ST-Link.*
+
+**🎯 Viva Answer:** CubeIDE is free, officially supported, and
+integrates everything needed for STM32 development. Alternative is Keil
+MDK but requires license.
+
+**ST-Link**
+
+Debug/programming probe by ST for STM32 MCUs. Uses SWD (Serial Wire
+Debug) protocol. Built into Discovery boards. Allows flashing firmware
+and runtime debugging.
+
+***Example:** Connect Discovery board USB, ST-Link appears as debug
+probe. CubeIDE uses it to download code and set breakpoints.*
+
+**🎯 Viva Answer:** ST-Link is our safety net during bootloader
+development. If bootloader is buggy and device won\'t boot, ST-Link can
+always reprogram the flash externally.
+
+**Option Bytes**
+
+Special configuration bits in STM32 flash controlling boot mode, read
+protection, watchdog, etc. Can select which bank boots first. Protected
+from normal flash writes.
+
+***Example:** Option byte BFB2 controls dual-bank boot behavior. Set to
+boot from Bank 2 to switch active bank.*
+
+**🎯 Viva Answer:** Option bytes offer hardware-level bank switching but
+require special unlock sequence. Alternative is software bootloader
+checking flags and jumping to appropriate bank.
+
+8\. ESP32-Specific Terms
+
+**ESP32**
+
+Dual-core WiFi+Bluetooth SoC by Espressif. 240MHz, 520KB RAM, WiFi
+802.11 b/g/n, integrated antenna. Popular for IoT due to low cost
+(\~\$3) and built-in wireless.
+
+***Example:** ESP32 DevKit connects to WiFi, downloads firmware from
+server, sends to STM32. Acts as \'network interface\' for STM32.*
+
+**🎯 Viva Answer:** ESP32 handles all network complexity (WiFi stack,
+TCP/IP, HTTPS/TLS). STM32 focuses on application logic and flash
+management. Clean separation of concerns.
+
+**ESP-IDF (Espressif IoT Development Framework)**
+
+Official development framework for ESP32. Based on FreeRTOS. Includes
+WiFi stack, networking libraries, TLS/SSL support. More powerful than
+Arduino but steeper learning curve.
+
+***Example:** ESP-IDF provides esp_http_client for HTTPS requests,
+esp_tls for encryption, uart_driver for serial communication.*
+
+**🎯 Viva Answer:** ESP-IDF is preferred for production code. Arduino is
+simpler but less control. For this project, either works - ESP-IDF gives
+better HTTPS and memory management.
+
+**HTTP Client**
+
+Library/component that makes HTTP/HTTPS requests. ESP32\'s
+esp_http_client handles connection, request formatting, response
+parsing, TLS handshake.
+
+***Example:** esp_http_client_open(config) connects to server.
+esp_http_client_read() downloads data in chunks. Handles redirects,
+chunked encoding, etc.*
+
+**🎯 Viva Answer:** HTTP client abstracts TCP socket handling and HTTP
+protocol details. We just specify URL and get data. TLS is handled
+transparently when using HTTPS URL.
+
+9\. Likely Viva Questions & Answers
+
+**Q1: Why did you use SHA-256 instead of CRC for verification?**
+
+**A:** CRC is only for error detection - it catches accidental bit flips
+during transmission. But CRC is not cryptographically secure; an
+attacker can easily create malicious firmware with the same CRC. SHA-256
+is a cryptographic hash that provides collision resistance - it\'s
+computationally infeasible to create two different files with the same
+SHA-256 hash. For security-critical OTA updates, we must use
+cryptographic hashes like SHA-256 to protect against both accidental
+corruption AND intentional tampering.
+
+**Q2: Why do you need dual-bank flash? Can\'t you update with single
+bank?**
+
+**A:** With single bank, you must erase running firmware before writing
+new firmware. If power fails during this window, the device is bricked -
+no working firmware exists. Dual-bank solves this: new firmware writes
+to inactive bank while device runs from active bank. If update fails, we
+still have working firmware. After verification, we switch banks
+atomically. The previous firmware remains as fallback. This is called
+A/B partitioning and is industry standard for reliable OTA.
+
+**Q3: What happens if power fails during firmware download?**
+
+**A:** Since we write to inactive bank, power failure during download
+only affects the new (incomplete) firmware. Active bank with running
+firmware is untouched. On next boot, bootloader sees incomplete update
+(SHA-256 mismatch or update flag not set), ignores the incomplete
+firmware, and boots normally from active bank. User can retry the
+update. At no point is the device without working firmware.
+
+**Q4: Explain the complete OTA update flow step by step.**
+
+**A:** 1) Device running from Bank A (active). 2) ESP32 checks server
+for new version. 3) Server compares old/new firmware, creates delta
+patch with only changed pages + SHA-256 hash. 4) ESP32 downloads patch
+via HTTPS. 5) ESP32 sends patch to STM32 via UART in chunks. 6) STM32
+reconstructs full firmware in Bank B: copies unchanged pages from Bank
+A, writes changed pages from patch. 7) STM32 computes SHA-256 of Bank B,
+compares with expected hash. 8) If match, sets UPDATE_PENDING flag in
+metadata. 9) System resets. 10) Bootloader sees flag, verifies Bank B
+again, updates bank pointer, clears flag, jumps to Bank B. 11) New
+firmware running!
+
+**Q5: Why use ESP32 separately? Why not STM32 with WiFi?**
+
+**A:** Separation of concerns: ESP32 handles complex WiFi/TLS stack
+(already built-in), STM32 handles real-time application and flash
+management. STM32 MCUs with WiFi exist (STM32WB) but are more expensive
+and complex. Using ESP32 as \'network co-processor\' is a common
+industry pattern. Also, WiFi stack consumes significant RAM/flash -
+keeping it separate leaves more STM32 resources for application.
+Additionally, we can use battle-tested ESP32 network code rather than
+implementing/debugging WiFi ourselves.
+
+**Q6: What is delta patching and why is it important?**
+
+**A:** Delta patching sends only changed portions instead of entire
+firmware. For a 200KB firmware where only 10KB changed, we transmit 10KB
+instead of 200KB - 95% reduction. Benefits: faster updates (important
+for poor connectivity), reduced bandwidth costs (critical for cellular
+IoT), less flash wear (fewer write cycles), and smaller download window
+reduces failure risk. We use page-based delta: compare firmware
+page-by-page, send only pages with different hashes. STM32 reconstructs
+full firmware by combining unchanged pages from current bank with new
+pages from patch.
+
+**Q7: How does bootloader know which bank to boot?**
+
+**A:** Bootloader reads metadata stored in dedicated flash region. Key
+fields: active_bank (which bank is current), update_pending (new
+firmware ready to verify), update_success (verified and good),
+firmware_version, SHA-256 hash. Decision logic: If update_pending is
+set, verify new bank\'s SHA-256. If valid, switch active_bank pointer,
+clear flags, boot new. If invalid, clear update_pending, boot old bank
+(rollback). If no update pending, simply boot active_bank. This state
+machine ensures we always boot valid firmware.
+
+**Q8: What security does HTTPS provide vs SHA-256?**
+
+**A:** Different layers of security: HTTPS protects data IN TRANSIT -
+encrypts communication so eavesdroppers can\'t read firmware, prevents
+man-in-the-middle attacks via certificate verification. SHA-256 verifies
+data AT REST and AFTER receipt - confirms firmware wasn\'t corrupted
+during storage or modified after download. Both are needed: HTTPS
+prevents interception, SHA-256 provides final integrity guarantee. Even
+with HTTPS, bugs or storage corruption could modify firmware after
+download - SHA-256 catches this.
+
+**Q9: What is vector table relocation and why is it needed?**
+
+**A:** Vector table contains addresses of interrupt handlers. By
+default, STM32 looks for it at 0x08000000 (flash start). When bootloader
+jumps to application at different address (say 0x08004000), interrupts
+would still call bootloader\'s handlers - wrong! VTOR (Vector Table
+Offset Register) tells CPU where vector table is. Before jumping,
+bootloader sets SCB-\>VTOR = application_start_address. Now interrupts
+correctly call application\'s handlers. Without this, first interrupt
+after jumping would crash or call wrong code.
+
+**Q10: How does your project map to DESD curriculum areas?**
+
+**A:** Microcontroller Programming: STM32 HAL usage, flash programming,
+UART drivers, bootloader development, interrupt handling. Data
+Structures & Algorithms: SHA-256 implementation, binary comparison for
+delta patches, chunked transfer protocol with checksums. Embedded
+Operating Systems: Memory partitioning, state machine design, watchdog
+integration, boot sequence management (could add FreeRTOS). IoT
+Connectivity: ESP32 WiFi connectivity, HTTPS secure communication,
+client-server architecture, remote device management. The project
+touches all four areas in an integrated, practical application.
