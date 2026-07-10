@@ -11,6 +11,7 @@
 
 #include "ota_receiver.h"
 #include "sha256.h"
+#include "heartbeat.h"
 #include <string.h>
 #include <stdio.h>
 
@@ -488,19 +489,24 @@ void OTA_UART_RxCallback(uint8_t data) {
 void OTA_SendACK(void) {
     uint8_t ack = CMD_ACK;
     HAL_UART_Transmit(otaUart, &ack, 1, 100);
+    Heartbeat_RecordTx(1);
 }
 
 
 void OTA_SendNACK(void) {
     uint8_t nack = CMD_NACK;
     HAL_UART_Transmit(otaUart, &nack, 1, 100);
+    Heartbeat_RecordTx(1);
 }
 
 
 void OTA_SendVersion(void) {
     uint8_t resp = CMD_VERSION_RESP;
     HAL_UART_Transmit(otaUart, &resp, 1, 100);
-    
+    Heartbeat_RecordTx(1);
+
     const char *version = FIRMWARE_VERSION;
-    HAL_UART_Transmit(otaUart, (uint8_t *)version, strlen(version) + 1, 100);
+    size_t len = strlen(version) + 1;  /* include null terminator */
+    HAL_UART_Transmit(otaUart, (uint8_t *)version, len, 100);
+    Heartbeat_RecordTx(len);
 }

@@ -23,3 +23,7 @@ int main(void) {
         HAL_Delay(1000);
     }
 }
+
+void SysTick_Handler(void) {
+    HAL_IncTick();
+}

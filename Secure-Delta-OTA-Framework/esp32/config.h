@@ -52,7 +52,12 @@
 #define CMD_NACK            0x15     // Not acknowledged / error
 #define CMD_VERSION_REQ     0xDD     // Request current version
 #define CMD_VERSION_RESP    0xEE     // Version response
+#define CMD_HEARTBEAT       0x10     // Heartbeat telemetry packet
 #define CMD_ABORT           0xFF     // Abort transfer
+
+// Heartbeat packet format from STM32
+#define HEARTBEAT_PACKET_LEN 16
+#define HEARTBEAT_PAYLOAD_LEN 14
 
 // ─────────────────────────────────────────────
 // LED Indicators (ESP32 DevKit)

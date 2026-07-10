@@ -17,6 +17,9 @@
 #include "sha256.h"
 #include <string.h>
 
+/* Forward declarations */
+void SystemClock_Config(void);
+
 /* ─────────────────────────────────────────────
  * Private Variables
  * ───────────────────────────────────────────── */
