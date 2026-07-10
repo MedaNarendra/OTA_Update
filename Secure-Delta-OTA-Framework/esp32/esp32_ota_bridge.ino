@@ -489,10 +489,48 @@ void querySTM32Version() {
 
 void handleSTM32Messages() {
     while (STM32Serial.available()) {
-        uint8_t byte = STM32Serial.read();
-        // Handle unsolicited messages from STM32 if needed
-        DBG_PRINTF("[UART] Received from STM32: 0x%02X\n", byte);
+        uint8_t byte = STM32Serial.peek();
+
+        if (byte == CMD_HEARTBEAT) {
+            if (STM32Serial.available() < HEARTBEAT_PACKET_LEN) {
+                break;  // Wait for the full heartbeat packet
+            }
+            uint8_t packet[HEARTBEAT_PACKET_LEN];
+            STM32Serial.readBytes(packet, HEARTBEAT_PACKET_LEN);
+            parseHeartbeatPacket(packet);
+        } else {
+            // Not a heartbeat: consume and log the byte (OTA ACK/NACK etc.)
+            STM32Serial.read();
+            DBG_PRINTF("[UART] Received from STM32: 0x%02X\n", byte);
+        }
     }
+}
+
+
+void parseHeartbeatPacket(uint8_t* packet) {
+    uint8_t length = packet[1];
+    if (length != HEARTBEAT_PAYLOAD_LEN) {
+        return;
+    }
+
+    // Verify XOR checksum (sync + length + payload)
+    uint8_t checksum = 0;
+    for (uint8_t i = 0; i < (HEARTBEAT_PACKET_LEN - 1); i++) {
+        checksum ^= packet[i];
+    }
+    if (checksum != packet[HEARTBEAT_PACKET_LEN - 1]) {
+        DBG_PRINTLN("[HB] Heartbeat checksum mismatch");
+        return;
+    }
+
+    uint8_t cpuLoad = packet[2];
+    uint16_t memUsedKb = packet[3] | (packet[4] << 8);
+    uint16_t memFreeKb = packet[5] | (packet[6] << 8);
+    uint32_t trafficIn = packet[7] | (packet[8] << 8) | (packet[9] << 16) | ((uint32_t)packet[10] << 24);
+    uint32_t trafficOut = packet[11] | (packet[12] << 8) | (packet[13] << 16) | ((uint32_t)packet[14] << 24);
+
+    DBG_PRINTF("[HB] CPU: %u%%, RAM used: %uKB, RAM free: %uKB, UART in: %u, UART out: %u\n",
+               cpuLoad, memUsedKb, memFreeKb, trafficIn, trafficOut);
 }
 
 

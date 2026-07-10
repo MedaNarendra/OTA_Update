@@ -1,0 +1,17 @@
+.pio/
+.vscode/
+.idea/
+.settings/
+Debug/
+Release/
+build/
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+*.su
+*.d
+*.dep
+*.log

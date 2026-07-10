@@ -14,6 +14,7 @@
 
 #include "stm32f4xx_hal.h"
 #include "ota_receiver.h"
+#include "heartbeat.h"
 #include <string.h>
 
 /* ─────────────────────────────────────────────
@@ -57,18 +58,29 @@ int main(void) {
     
     /* Initialize OTA receiver */
     OTA_Init(&huart2);
-    
+
+    /* Initialize periodic heartbeat telemetry to ESP32 */
+    Heartbeat_Init(&huart2, HEARTBEAT_DEFAULT_MS);
+
     /* Start UART receive interrupt */
     HAL_UART_Receive_IT(&huart2, &uartRxByte, 1);
-    
+
     /* Main application loop */
     while (1) {
+        Heartbeat_MarkActive();
+
         /* Process OTA commands if any */
         OTA_Process();
-        
+
         /* Normal application tasks */
         Application_Run();
-        
+
+        /* Send heartbeat when OTA is idle (no interference with update flow) */
+        if (OTA_GetState() == OTA_STATE_IDLE) {
+            Heartbeat_Tick();
+        }
+
+        Heartbeat_MarkIdle();
         HAL_Delay(10);
     }
 }
@@ -168,9 +180,12 @@ void ClearBootFailCount(void) {
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     if (huart->Instance == USART2) {
+        /* Update telemetry: 1 byte received from ESP32 */
+        Heartbeat_RecordRx(1);
+
         /* Forward received byte to OTA receiver */
         OTA_UART_RxCallback(uartRxByte);
-        
+
         /* Re-enable receive interrupt */
         HAL_UART_Receive_IT(&huart2, &uartRxByte, 1);
     }
@@ -268,6 +283,8 @@ void SystemClock_Config(void) {
 /* ─────────────────────────────────────────────
  * Interrupt Handlers
  * ───────────────────────────────────────────── */
+
+void LED_BlinkError(uint8_t count);
 
 void USART2_IRQHandler(void) {
     HAL_UART_IRQHandler(&huart2);
